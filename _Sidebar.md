@@ -37,7 +37,7 @@
 - [[캐싱 적용|Caching]]
 - [[로드 밸런싱 적용|Load Balancing]]
 - [[데이터베이스 샤딩|Database Sharding]]
-- [[6대 서버 분산 아키텍처|Distributed Architecture]]
+- [[서버 분산 아키텍처|Distributed Architecture]]
 
 ---
 
