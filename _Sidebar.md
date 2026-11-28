@@ -8,6 +8,11 @@
 
 ---
 
+### 👥 Team & Project Management
+- [[프로젝트 진행 및 팀 운영방안|Team Management]]
+
+---
+
 ### 🏗️ Infrastructure & Deployment
 - [[서버 인프라 구성|Server Infrastructure]]
 - [[Docker 컨테이너 환경 구축|Docker]]
@@ -36,7 +41,7 @@
 - [[캐싱 적용|Caching]]
 - [[로드 밸런싱 적용|Load Balancing]]
 - [[데이터베이스 샤딩|Database Sharding]]
-- [[서버 분산 아키텍처|Distributed Architecture]]
+- [[6대 서버 분산 아키텍처|Distributed Architecture]]
 
 ---
 
