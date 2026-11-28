@@ -5,10 +5,6 @@
 - [[아키텍처 구성도|Architecture]]
 - [[기술 스택|Tech Stack]]
 - [[프로젝트 진행 현황|Project Roadmap]]
-
----
-
-### 👥 Team & Project Management
 - [[프로젝트 진행 및 팀 운영방안|Team Management]]
 
 ---
