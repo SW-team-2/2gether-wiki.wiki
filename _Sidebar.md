@@ -46,6 +46,7 @@
 - [[통합 테스트|Integration Test]]
 - [[부하 테스트 환경 구축|Load Testing Setup]]
 - [[부하 테스트 시나리오|Load Test Scenarios]]
+- [[장애 실험 (c1-c4)|Chaos Experiments]]
 - [[성능 개선 전후 비교|Performance Comparison]]
 - [[테스트 결과 및 분석|Test Results]]
 
