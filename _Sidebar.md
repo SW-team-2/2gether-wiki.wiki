@@ -11,7 +11,7 @@
 ### 🏗️ Infrastructure & Deployment
 - [[서버 인프라 구성|Server Infrastructure]]
 - [[Docker 컨테이너 환경 구축|Docker]]
-- [[Jenkins CI/CD 파이프라인|Jenkins CI/CD]]
+- [[Jenkins CI/CD 파이프라인|Jenkins-CI-CD]]
 - [[배포 프로세스|Deployment Process]]
 
 ---
@@ -28,7 +28,7 @@
 - [[Docker 기반 서비스의 Kubernetes 전환|Kubernetes Migration]]
 - [[Pod 및 Deployment 구성|Pod & Deployment]]
 - [[Service 및 Ingress 구성|Service & Ingress]]
-- [[Kubernetes 배포 자동화|Kubernetes CI/CD]]
+- [[Kubernetes 배포 자동화|Kubernetes-CI-CD]]
 
 ---
 
