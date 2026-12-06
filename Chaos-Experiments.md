@@ -237,6 +237,8 @@ kubectl -n snip-chaos scale deploy/snip-api --replicas=1
 
 - before 는 공간 1,296개를 5분 안에 거의 7번 훑어 실험 링크를 모두 찾았다.
 - after 는 처음 20번의 404 안에 링크 1개를 찾은 뒤 차단됐고, 나머지 8,980건은 모두 429 였다.
+- 429 는 모두 연속 404 차단(`scan_block`)이다. 서버 카운터 `snip_rate_limited_total{reason="scan_block"}` 도 0 → 8,980 으로 k6 집계와 같다. 초당 한도(`rate`)로 막힌 대입 요청은 없다(`rate` 2건은 시작 전 확인 요청).
+  - 결과 파일의 "scan_block 9107" 은 Prometheus `increase()` 가 구간 끝을 추정으로 늘린 값이다. 스크립트는 대입 직전 값과 끝 값을 직접 빼도록 고쳤다(Snip-Backend PR #122).
 - 정상 사용자는 다른 IP 로 세어져 한 번도 막히지 않았다. 응답 시간도 늘지 않았다.
 
 ## 경보와 AI 판단
