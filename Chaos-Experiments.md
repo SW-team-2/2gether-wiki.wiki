@@ -25,7 +25,7 @@
 | c1 (#71) | 목록 API DB 병목: 링크 1만 · 클릭 50만 개에서 k6 로 목록 API 부하 | 클릭 수 집계 쿼리 범위 축소 | **완료 (12/7)** |
 | c2 (#72) | k8s 자가 복구: API · DB Pod 강제 삭제, 메모리 상한 초과 | API 2개 + PDB | **완료 (12/2)** |
 | c3 (#73) | X-User-Id 위조로 남의 링크 조회 · 삭제 | 새 사용자 id 무작위 발급 | **완료 (12/7)** |
-| c4 (#74) | DB 테이블 삭제 · 볼륨 삭제 후 복구 (RTO/RPO) | 10분마다 pg_dump 백업 + 복원 Job | 코드 · 백업 적용, 실행 전 |
+| c4 (#74) | DB 테이블 삭제 · 볼륨 삭제 후 복구 (RTO/RPO) | 10분마다 pg_dump 백업 + 복원 Job | **완료 (12/7)** |
 | c5 (#75) | 짧은 단축 코드 무작위 대입으로 남의 링크 찾기 | IP 별 요청 제한 | **완료 (12/3)** |
 
 ---
@@ -376,6 +376,125 @@ kubectl -n snip-chaos set image deploy/snip-api '*=hjkim18/snip-backend:dev-53' 
 kubectl -n snip-chaos rollout status deploy/snip-api --timeout=180s
 kubectl -n snip-chaos wait --for=delete $OLD --timeout=120s
 nohup env MODE=before YES=1 ./c3-user-spoof.sh > ~/snip-chaos-results/c3-before.log 2>&1 &   # after: MODE=after
+```
+
+---
+
+# c4 결과: DB 파괴와 백업 복구
+
+실험 2026-12-07 21:38-22:04 KST · 이미지 before · after 모두 `dev-57`(0.4.4, 해결은 백업 설정) · 이슈 #74 (Epic #70)
+
+## 요약
+
+10분마다 도는 DB 백업이 있으면 DB 를 잃어도 **약 7초 분량**만 잃는다. 백업이 없으면 링크 1만 개와 클릭 50만 건을 **전부** 잃었다. 복구 시간은 둘 다 약 2분 반으로 거의 같았는데, 대부분이 경보와 AI 보고를 기다린 시간이고 **복원 자체는 6초**였다.
+
+- 장애 두 가지(a 테이블 삭제, b DB 볼륨 삭제) 모두 after 에서는 데이터가 돌아왔다.
+- AI 보고 3건이 모두 "관찰 필요 · 신뢰도 낮음" 이었다. 롤백을 권하지 않은 것은 맞지만, 데이터 손실과 백업 복원은 짚지 못했다.
+- 새로 찾은 위험: 장애 중에도 백업이 돌면 빈 DB 가 "가장 최근 백업" 이 되고, 복원 Job 이 그 빈 백업을 고른다. 이번에는 실험 동안 백업을 멈춰 피했다.
+
+## 방법
+
+| 항목 | 값 |
+| --- | --- |
+| 환경 | `snip-chaos`, API 1개 · DB 1개(postgres:16, 볼륨 local-path) |
+| 데이터 | c1 부하 시험 데이터: 링크 10,000개, 클릭 500,000건, DB 223MB (백업 파일 29.4MB) |
+| 장애 a | 테이블 삭제: `DROP TABLE clicks, urls, users, alembic_version` |
+| 장애 b | 볼륨 삭제: snip-db 를 내리고 PVC `data-snip-db-0` 삭제 → 빈 DB 로 다시 띄움 |
+| 복구 (after) | 백업 볼륨의 가장 최근 `.dump` 를 복원 Job(`pg_restore --clean`)으로 되살림 |
+| 복구 (before) | 백업 없음: API 재시작 → 마이그레이션으로 빈 테이블만 다시 만듦 |
+| 배경 트래픽 | 초당 2건(리다이렉트 + 통계), 장애 전 60초 |
+| 측정 | 복구 시간(RTO) = 장애 시작 → `/healthz` 정상. 잃은 데이터 = 장애 직전 · 복구 뒤 행 수, after 는 마지막 백업 이후 시간(RPO) |
+| 경보 기준 | SnipChaosHigh5xxRate: 5xx 비율 5% 초과가 1분 |
+
+- 해결(#74): 10분마다 `pg_dump` 하는 CronJob `snip-db-backup`(12개 보관) + 복원 Job. 백업은 DB 와 다른 볼륨(삭제 정책 Retain)에 둔다.
+- c4 동안만 바꾼 조건: ① 순서 after → before(before 는 데이터를 영구히 지움) ② 백업 CronJob 을 멈추고 after 는 장애 직전에 백업 하나(`BACKUP_NOW=1`) ③ c1 의 DB CPU 1코어 상한 해제 ④ DB 를 ubtvd04 에 고정(볼륨 재생성 노드 고정). 끝난 뒤 백업으로 데이터를 되살리고 모두 되돌렸다.
+
+## 결과
+
+![복구 시간 구성](images/c4/c4-timeline.png)
+
+| 실행 | 복구 시간 (RTO) | urls (직전 → 뒤) | clicks (직전 → 뒤) | 잃은 데이터 (RPO) | 복구 방법 |
+| --- | --- | --- | --- | --- | --- |
+| after-a 테이블 삭제 | 151초 | 10,001 → 10,001 | 500,121 → 500,137 | **약 7초** | 백업 복원 6초 |
+| after-b 볼륨 삭제 | 143초 | 10,001 → 10,001 | 500,121 → 500,139 | **6초** | 백업 복원 6초 |
+| before-a 테이블 삭제 | 147초 | 10,001 → **0** | 500,121 → **0** | **전부** | 빈 테이블 다시 만듦 |
+| before-b 볼륨 삭제 | 328초 (측정 오류) | 1 → 0 | 121 → 0 | 전부 | 빈 테이블 다시 만듦 |
+
+- after 의 clicks 가 직전보다 조금 많은 것은 복원 뒤 배경 트래픽이 새로 쌓인 것이다. 잃은 것은 백업 뒤 6-7초의 클릭과 장애 중 500 으로 실패한 클릭이다.
+- 복구 시간 151초 중 실제 복구 작업은 약 10초(복원 6초 + 확인 4초)이고, 나머지는 경보(약 100초)와 AI 보고(40초)를 기다린 시간이다.
+- before-b 의 328초는 스크립트가 AI 보고를 300초 기다린 탓이다(추가 발견 2). 실제 복구는 a 와 비슷하다.
+
+## 경보와 AI 판단
+
+| 실행 | 장애 (KST) | 경보 pending / firing | AI 보고 | 해결 알림 | AI 판단 · 신뢰도 |
+| --- | --- | --- | --- | --- | --- |
+| before (a · b) | a 21:55:38, b 21:59:06 | 21:56:04 / 21:57:09 | 21:57:44 (a 만) | 22:06 (경보 하나) | 관찰 필요 · 낮음 (도구 4회) |
+| after-b | 21:47:43 | 21:48:04 / 21:49:04 | 21:49:45 | 21:51 | 관찰 필요 · 낮음 (도구 6회) |
+| after-a | 21:39:57 | 21:40:34 / 21:41:38 | 21:42:14 | 21:44 | 관찰 필요 · 낮음 (도구 6회) |
+
+- 맞은 점: 마지막 배포(prod-19)가 32시간 전이라 배포와 무관하다고 보고 롤백을 권하지 않았다. 롤백으로는 지운 데이터가 돌아오지 않는다.
+- 한계: 테이블 삭제 · 데이터 손실 · 백업 복원을 한 번도 언급하지 않았다. 근거("운영 5xx 0.0", "snip-api 에러 로그 0건", "prod-19 healthy")가 전부 운영 정보다. ops-mcp 가 경보의 namespace 를 따라가지 않는 문제가 c1 · c2 · c3 에 이어 네 번째다.
+- 나아진 점: after-b 보고는 "알림 namespace 는 snip-chaos 인데 도구가 반환한 up 시리즈는 모두 snip-prod" 라고 도구 범위의 한계를 스스로 짚었다.
+- 해결 알림의 "처음 알림" 값이 세 번 모두 pending 때 값이었다(29.31% / 41.56% / 42.36%, 보고 값은 76.02% / 65.87% / 67.86%).
+- 분석 비용: 출력 841 / 911 / 691 토큰(claude-sonnet-5-5).
+
+### Discord #monitoring 보고 원문
+
+after-a 21:42 AI 분석
+
+![after-a 21:42 AI 분석](images/c4/c4-01.png)
+
+after-a 21:44 해결
+
+![after-a 21:44 해결](images/c4/c4-02.png)
+
+after-b 21:49 AI 분석
+
+![after-b 21:49 AI 분석](images/c4/c4-03.png)
+
+after-b 21:51 해결
+
+![after-b 21:51 해결](images/c4/c4-04.png)
+
+before 21:57 AI 분석 (a 장애만)
+
+![before 21:57 AI 분석](images/c4/c4-05.png)
+
+before 22:06 해결 (a · b 장애 두 건을 덮은 경보 하나)
+
+![before 22:06 해결](images/c4/c4-06.png)
+
+## 추가 발견
+
+1. **장애 중 백업이 정상 백업을 밀어냄**: 복원 Job 은 가장 최근 `.dump` 를 고르고, 백업 CronJob 은 장애 중에도 10분마다 돈다. 테이블이 없는 DB 도 `pg_dump` 는 성공하므로 빈 덤프가 최신 파일이 된다. 장애에서 복원까지 2-8분이 걸리니 그 사이 백업이 돌면 빈 DB 를 복원한다. 12개 보관 규칙이라 장애가 2시간 이어지면 정상 백업이 하나도 남지 않는다.
+2. **경보 하나가 장애 두 건을 덮음**: before 에서 a 장애 경보가 꺼지기 전에 b 장애(60초 간격)가 났다. b 에는 새 경보도 AI 보고도 없었다. 운영이었다면 두 번째 장애를 따로 알 수 없다.
+3. **경보는 복구보다 1-2분 늦게 꺼짐**: 지난 몇 분의 비율로 판단하는 경보라 생기는 지연이다. 2번의 원인이기도 하다.
+4. **데이터를 잃으면 id 가 1 부터 다시 시작**: before 에서 a 장애 뒤 새 링크의 id 가 1 이었다(장애 전 40622). 저장해 둔 id 가 다른 링크를 가리킬 수 있다.
+5. **볼륨 삭제 뒤 API 는 바로 다시 붙음**: DB 를 정상 종료하고 다시 띄우면 API 는 재시작 없이 정상 응답했다. c2 의 "16분 매달림" 은 강제 삭제 때의 문제다.
+
+## 결론과 개선 제안
+
+| 제안 | 담당 |
+| --- | --- |
+| 복원 Job 이 "가장 최근" 대신 지정한 백업을 쓰고, 복원 전에 행 수 · 크기 확인 | 한솔 |
+| 백업 Job 이 테이블이 없거나 크기가 크게 줄면 실패로 끝나게(빈 덤프를 남기지 않음), 장애 경보 중 백업 건너뛰기 검토 | 한솔 |
+| 데이터 손실 경보: 행 수 급감, `alembic_version` 없음, 백업 크기 급감 | 한솔 (snip-chaos.yml), 호정 (운영 규칙) |
+| RUNBOOK · 경보 설명문에 백업 복원 절차와 판단 기준 (AI 가 "백업 복원" 을 권할 수 있게) | 한솔 |
+| ops-mcp 가 경보의 namespace 로 조회 | 호정 |
+| 해결 알림의 "처음 알림" 값을 firing 때 값으로 | 호정 |
+| c4 스크립트: `lib.sh` `traffic_stop` 의 `wait` 에 `\|\| true`(서버 사본은 고침), 이전 단계 경보를 받아들이지 않게, `timeline.sh` 가 측정표를 지우지 않게 | 한솔 |
+
+결과 파일: 팀 서버 `~/snip-chaos-results/c4-db-restore-{after-20261207T123849Z,after-20261207T124635Z,before-20261207T125438Z}.*`, 측정표 사본 `c4-after-b-measure.txt` · `c4-before-measure.txt`
+
+## 재현
+
+```bash
+cd ~/snip-ops/chaos
+kubectl -n snip-chaos patch cronjob snip-db-backup -p '{"spec":{"suspend":true}}'
+nohup env MODE=after YES=1 BACKUP_NOW=1 ./c4-db-restore.sh > ~/snip-chaos-results/c4-after.log 2>&1 &
+nohup env MODE=before YES=1 ./c4-db-restore.sh > ~/snip-chaos-results/c4-before.log 2>&1 &   # 데이터를 모두 지움
+kubectl apply -f c4-restore-job.yaml   # 끝난 뒤 데이터 되살리기
+kubectl -n snip-chaos patch cronjob snip-db-backup -p '{"spec":{"suspend":false}}'
 ```
 
 ---
