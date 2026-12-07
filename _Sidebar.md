@@ -11,7 +11,7 @@
 ### 🏗️ Infrastructure & Deployment
 - [[서버 인프라 구성|Server Infrastructure]]
 - [[Docker 컨테이너 환경 구축|Docker]]
-- [[Jenkins CI/CD 파이프라인|Jenkins CI/CD]]
+- [[Jenkins CI/CD 파이프라인|Jenkins-CI-CD]]
 - [[배포 프로세스|Deployment Process]]
 
 ---
@@ -28,7 +28,7 @@
 - [[Docker 기반 서비스의 Kubernetes 전환|Kubernetes Migration]]
 - [[Pod 및 Deployment 구성|Pod & Deployment]]
 - [[Service 및 Ingress 구성|Service & Ingress]]
-- [[Kubernetes 배포 자동화|Kubernetes CI/CD]]
+- [[Kubernetes 배포 자동화|Kubernetes-CI-CD]]
 
 ---
 
@@ -46,7 +46,7 @@
 - [[통합 테스트|Integration Test]]
 - [[부하 테스트 환경 구축|Load Testing Setup]]
 - [[부하 테스트 시나리오|Load Test Scenarios]]
-- [[장애 실험 (c1-c4)|Chaos Experiments]]
+- [[장애 실험 (c1-c5)|Chaos Experiments]]
 - [[성능 개선 전후 비교|Performance Comparison]]
 - [[테스트 결과 및 분석|Test Results]]
 

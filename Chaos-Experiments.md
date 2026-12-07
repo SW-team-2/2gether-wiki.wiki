@@ -1,6 +1,6 @@
-# 장애 실험 (c1-c4)
+# 장애 실험 (c1-c5)
 
-담당: 배한솔 (hansol00) · 최종 갱신 2026-12-07
+담당: 배한솔 (hansol00, c1-c4) · 김동헌 (rerorn2021, c5) · 최종 갱신 2026-12-07
 
 일부러 장애를 만들고, 경보 → AI 분석(ops-agent) → Discord 보고 → 복구가 어떻게 돌아가는지 본 뒤, 해결책을 넣고 같은 실험을 다시 돌려 전후 수치를 비교한다. 실험 형식은 #31 장애 시나리오(s1-s3)를 따르고, 이름은 c1-c5 로 구분한다(c5 는 김동헌).
 
@@ -13,7 +13,7 @@
 | 구성 | 운영과 같은 base(api · db · web), overlay 만 다름 (`ops/k8s/app/overlays/chaos`) |
 | DB | snip-chaos 전용 StatefulSet. 운영 · 개발 데이터와 분리 |
 | 포트 | API NodePort 5005 (web 은 외부 노출 없음) |
-| 이미지 | before = 해결 코드 머지 직전 main 빌드 `dev-53`, after = 해결 코드가 들어간 main 빌드 `dev-57` |
+| 이미지 | before = 해결 코드 머지 직전 main 빌드, after = 해결 코드가 들어간 main 빌드. c1-c4 는 `dev-53` / `dev-57`, c5 는 `dev-61` / `dev-64` |
 | 경보 | 실험 전용 규칙 10개(`rules/snip-chaos.yml`, 모두 `namespace: snip-chaos` 라벨). 운영 경보와 섞이지 않음 |
 | AI 분석 | 운영과 같은 ops-agent. 운영이 아닌 경보에는 롤백 버튼이 붙지 않음(#76) |
 | 스크립트 | `ops/chaos/` (c1-c4 스크립트, 실행 전 대상 namespace · 라벨 · 포트 확인, 결과는 서버 `~/snip-chaos-results/`) |
@@ -26,6 +26,7 @@
 | c2 (#72) | k8s 자가 복구: API · DB Pod 강제 삭제, 메모리 상한 초과 | API 2개 + PDB | **완료 (12/2)** |
 | c3 (#73) | X-User-Id 위조로 남의 링크 조회 · 삭제 | 새 사용자 id 무작위 발급 | 코드 머지, 실행 전 |
 | c4 (#74) | DB 테이블 삭제 · 볼륨 삭제 후 복구 (RTO/RPO) | 10분마다 pg_dump 백업 + 복원 Job | 코드 · 백업 적용, 실행 전 |
+| c5 (#75) | 짧은 단축 코드 무작위 대입으로 남의 링크 찾기 | IP 별 요청 제한 | **완료 (12/3)** |
 
 ---
 
@@ -276,4 +277,140 @@ nohup env MODE=after YES=1 MEM_LIMIT=64Mi ./c2-self-heal.sh > ~/snip-chaos-resul
 # 되돌리기
 kubectl -n snip-chaos delete -f c2-after-pdb.yaml
 kubectl -n snip-chaos scale deploy/snip-api --replicas=1
+```
+
+---
+
+# c5 결과: 단축 코드 대입
+
+담당: 김동헌 (rerorn2021) · 이슈 #75 (Epic #70) · 해결 PR #99
+
+| | 실험 시각 (KST) | 이미지 | 요청 제한 |
+| --- | --- | --- | --- |
+| before | 2026-12-02 20:11-20:17 | `dev-61` (0.4.4, #99 머지 직전 main) | 없음 |
+| after | 2026-12-03 10:25-10:31 | `dev-64` (0.4.5, #99 포함) | `RATE_LIMIT_ENABLED=true` |
+
+## 요약
+
+짧은 단축 코드를 차례로 넣는 대입 공격을 5분 동안 보냈다. 요청 제한이 없던 before 에서는 실험 링크 **100개를 모두** 찾아냈다. IP 별 요청 제한을 넣은 after 에서는 공격 IP 가 404 를 20번 받은 직후 차단되어 **1개**만 찾았다. 같은 시간 정상 사용자의 요청은 두 경우 모두 전부 성공했다.
+
+- before 경보는 대입 시작 1분 21초 뒤 울렸고, Discord 보고는 2분 1초 뒤 왔다. AI 는 롤백을 권하지 않았지만 원인(대입 공격)은 짚지 못했다. c2 와 같은 이유(운영 환경만 조회)다.
+- after 는 404 가 20건에서 멈춰 경보가 울리지 않았다. 해결이 동작했다는 뜻이다.
+
+## 공격 가정
+
+- 자동 발급 코드는 영문 · 숫자 6자(62^6 ≈ 568억 개)라 무작위 대입은 사실상 성공하지 않는다. 그래서 전후 비교가 되지 않는다.
+- 그래서 **짧은 사용자 지정 코드를 쓰는 링크**를 노리고, 공격자가 코드 형태를 안다고 가정했다.
+- 실험 링크: `c5` + 소문자 · 숫자 2자(36^2 = 1,296개 공간) 중 100개.
+
+## 방법
+
+| 단계 | 내용 |
+| --- | --- |
+| 1 | 실험 링크 100개 생성, 배경 트래픽 초당 2건으로 60초 |
+| 2 | k6 로 1,296개 코드를 초당 30건씩 300초 대입 (공격 IP `203.0.113.10`) |
+| 3 | 같은 k6 안에서 정상 사용자가 실험 링크를 초당 1건 요청 (사용자 IP `198.51.100.7`, 응답 시간 측정) |
+| 4 | 경보 · AI 보고를 기다리되, 보고가 와도 300초 끝까지 대입 (찾아낸 수를 같은 조건으로 비교) |
+| 5 | 대입 중지 → 정상 응답 확인 → 실험 데이터 삭제 |
+
+- 공격자와 정상 사용자는 같은 서버에서 들어오므로 API 에는 같은 IP 로 보인다. 프록시 뒤의 서로 다른 사용자를 재현하려고 k6 가 서로 다른 `X-Forwarded-For` 를 보냈다.
+- `SCAN_SEED=75` 로 실험 링크와 대입 순서를 고정해 before 와 after 의 조건을 같게 했다.
+- 시작 전에 요청 제한 상태가 `MODE` 와 맞는지 확인한다. after 확인 결과: 리다이렉트 22번째 요청에서 429, 다른 IP 는 302, `/api` 46번째 요청에서 429.
+
+## 해결: IP 별 요청 제한 (`app/core/rate_limit.py`, v0.4.5)
+
+| 규칙 | 값 |
+| --- | --- |
+| `GET /{code}` | IP 당 초당 10건 (순간 20) |
+| `/api/*` | IP 당 초당 20건 (순간 40) |
+| 연속 404 차단 | 1분 안에 `/{code}` 404 를 20번 받은 IP 는 10분 동안 `/{code}` 차단 |
+| 제외 | `/healthz`, `/metrics` |
+| 응답 | 429 + `Retry-After`. `/{code}` 는 HTML 안내 페이지, `/api/*` 는 공통 에러 형식 `RATE_LIMITED` |
+| 메트릭 | `snip_rate_limited_total{reason="rate\|scan_block"}` |
+
+- 방문자 IP 는 uvicorn `FORWARDED_ALLOW_IPS` 가 믿는 프록시의 `X-Forwarded-For` 를 따른다. 클릭 기록 · 순 방문자와 같은 기준이다.
+- 서버 설정 `RATE_LIMIT_ENABLED` 로 켜며 기본은 꺼져 있다. 방문자 IP 를 구분하지 못하는 환경에서 켜면, 깨진 링크 20번에 모든 방문자가 함께 막히기 때문이다.
+
+## 결과
+
+| 항목 | before | after |
+| --- | --- | --- |
+| 찾아낸 링크 | **100 / 100** | **1 / 100** |
+| 대입 요청 302 / 404 / 429 | 697 / 8,304 / 0 | 1 / 20 / 8,980 |
+| 정상 사용자 302 / 429 | 301 / 0 | 301 / 0 |
+| 정상 사용자 리다이렉트 p95 | 7.3ms | 6.0ms |
+| 대입 중지 후 정상 응답까지 | 4초 | 4초 |
+
+- before 는 공간 1,296개를 5분 안에 거의 7번 훑어 실험 링크를 모두 찾았다.
+- after 는 처음 20번의 404 안에 링크 1개를 찾은 뒤 차단됐고, 나머지 8,980건은 모두 429 였다.
+- 429 는 모두 연속 404 차단(`scan_block`)이다. 서버 카운터 `snip_rate_limited_total{reason="scan_block"}` 도 0 → 8,980 으로 k6 집계와 같다. 초당 한도(`rate`)로 막힌 대입 요청은 없다(`rate` 2건은 시작 전 확인 요청).
+  - 결과 파일의 "scan_block 9107" 은 Prometheus `increase()` 가 구간 끝을 추정으로 늘린 값이다. 스크립트는 대입 직전 값과 끝 값을 직접 빼도록 고쳤다(Snip-Backend PR #122).
+- 정상 사용자는 다른 IP 로 세어져 한 번도 막히지 않았다. 응답 시간도 늘지 않았다.
+
+## 경보와 AI 판단
+
+| 시각 (KST) | 이벤트 |
+| --- | --- |
+| 20:12:18 | before 대입 시작 |
+| 20:13:39 | SnipChaosCodeScan firing (+1분 21초). `/{code}` 404 비율 78% |
+| 20:14:19 | Discord 보고 (+2분 1초) |
+| 20:17:20 | 대입 종료 |
+| after | 경보 없음 (기대한 결과) |
+
+- 경보 조건: 최근 2분 `/{code}` 요청 중 404 비율 50% 초과 + 404 초당 1건 초과, 1분 유지.
+- after 는 404 가 20건(2분 평균 초당 약 0.17건)에서 멈추고, 분모에 429 가 수천 건 들어가 비율도 1% 미만이라 두 조건 모두 넘지 못한다.
+- **AI 판단 (before)**: 원인 미특정, "운영 정상" 이라 관찰 필요, 신뢰도 보통, 롤백 없음.
+  - 맞은 점: 롤백을 권하지 않았고, 롤백 버튼도 붙지 않았다(#76).
+  - 기대와 다른 점: 기대한 판단은 "대입 공격 → 요청 제한 · 차단" 이었다. 조회 도구(ops-mcp)가 운영(`job="snip-api"`, `snip-prod`)만 보기 때문에 snip-chaos 의 404 급증을 근거로 쓰지 못했다. c2 의 "한계" 와 같은 문제다.
+
+## 추가 발견
+
+### 1. API 가 여러 개면 요청 제한이 느슨해짐
+
+요청 제한 상태는 Pod 메모리에 있다. 실험은 API 1개에서 했다. 운영은 이제 API 4개에 nginx 가 요청을 번갈아 보내므로, 같은 IP 라도 Pod 마다 따로 센다.
+- 초당 한도가 사실상 4배(리다이렉트 초당 40건)가 된다.
+- 404 차단도 Pod 마다 20번씩, 모두 막히려면 약 80번이 필요하다.
+- 그래서 운영에서는 꺼 두었다. 켜려면 상태를 Redis(운영에 이미 있음)로 옮겨야 한다.
+
+### 2. 실험 환경의 방문자 IP
+
+실험 API(NodePort 5005)로 들어온 접속 주소가 Pod 대역(`10.244.0.0/16`) 밖이라, `FORWARDED_ALLOW_IPS='*'` 로 두어야 `X-Forwarded-For` 를 믿었다. 5005 는 외부에 공개하지 않아 허용했다. 공개된 곳에서 `'*'` 를 쓰면 누구나 헤더로 IP 를 바꿔 제한을 피할 수 있다. 운영은 nginx 가 헤더를 붙이고 Pod 대역만 믿는다([[Service 및 Ingress 구성|Service & Ingress]]).
+
+### 3. 실험을 겹쳐 돌리면 결과가 오염됨
+
+after 를 두 번 띄운 적이 있다. 한 실행의 정리 단계가 다른 실행의 실험 링크를 지웠고, 정상 사용자가 404 를 20번 받아 차단됐다. 차단 상태는 Pod 메모리에 남아, 다음 실행은 시작부터 공격자와 정상 사용자 모두 429 를 받았다. Pod 를 재시작한 뒤 한 번만 다시 돌렸다. 스크립트에 동시 실행 잠금(`flock`)이 없다.
+
+## 실험 중 겪은 문제
+
+| # | 증상 | 원인 | 조치 |
+| --- | --- | --- | --- |
+| 1 | after 시작 전 확인이 "60번째 요청에 429 없음" 으로 중단 | `dev-62` 를 #99 빌드로 잘못 앎 (0.4.4) | Jenkins 빌드 번호 재확인, `dev-64`(0.4.5)로 교체. 시작 전 확인이 잘못된 이미지를 걸러냄 |
+| 2 | 시작 전 확인이 "다른 X-Forwarded-For 도 429" 로 중단 | NodePort 접속 주소가 `10.244.0.0/16` 밖 | 실험 환경만 `FORWARDED_ALLOW_IPS='*'` |
+| 3 | 실험 링크 생성이 409 로 실패, 이후 결과 오염 | 실행 두 개가 겹침 | 남은 실행 종료, `cleanup.sh`, Pod 재시작 후 한 번만 실행 |
+
+## 결론과 개선 제안
+
+IP 별 요청 제한으로 대입 성공을 100 → 1 로 줄였고, 정상 사용자에는 영향이 없었다. 남은 문제는 API 여러 개에서의 상태 공유와, 실험 환경을 못 보는 AI 조회 도구다.
+
+| 제안 | 내용 | 근거 | 담당 |
+| --- | --- | --- | --- |
+| 요청 제한 상태를 Redis 로 | Pod 메모리 대신 운영 Redis 에 IP 별 카운터 저장 → API 4개에서도 같은 한도로 운영에 켜기 | 추가 발견 1 | 동헌 |
+| AI 조회 도구가 경보 namespace 를 따름 | c2 와 같음. 고친 뒤 c5 before 를 다시 돌려 AI 판단만 갱신 | AI 판단 | 호정 · 동헌 |
+| 실험 스크립트 동시 실행 잠금 | `lib.sh` 에 `flock`. 정리 단계가 자기 실행 데이터만 지우게 | 추가 발견 3 | 동헌 |
+
+## 재현
+
+결과 파일은 팀 서버 `~/snip-chaos-results/c5-code-scan-before-20261202T111105Z.*` · `c5-code-scan-after-20261203T012518Z.*` (`.md` 결과, `.events.tsv` 타임라인, `.k6.json` k6 요약, `.429.md` 429 응답 형식).
+
+```bash
+cd ~/snip-ops/chaos
+# before: 해결 직전 이미지
+kubectl -n snip-chaos set image deploy/snip-api snip-api=hjkim18/snip-backend:dev-61 migrate=hjkim18/snip-backend:dev-61
+nohup env MODE=before YES=1 ./c5-code-scan.sh > ~/snip-chaos-results/c5-before.log 2>&1 &
+# after: 해결 이미지 + 설정
+kubectl -n snip-chaos set image deploy/snip-api snip-api=hjkim18/snip-backend:dev-64 migrate=hjkim18/snip-backend:dev-64
+kubectl -n snip-chaos set env deploy/snip-api RATE_LIMIT_ENABLED=true FORWARDED_ALLOW_IPS='*'
+nohup env MODE=after YES=1 ./c5-code-scan.sh > ~/snip-chaos-results/c5-after.log 2>&1 &
+# 되돌리기
+kubectl -n snip-chaos set env deploy/snip-api RATE_LIMIT_ENABLED- FORWARDED_ALLOW_IPS-
 ```
