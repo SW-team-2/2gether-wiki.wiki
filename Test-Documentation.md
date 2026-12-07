@@ -44,7 +44,7 @@ SQLite 와 운영 DB(PostgreSQL)는 다르게 동작하는 부분이 있다(NUL 
 | 로컬 | `python -m pytest -q` | `--cov=app` 로 커버리지 |
 | Jenkins Test 단계 | 배포할 이미지로 임시 컨테이너를 만들어 실행 | 실패하면 Push · Deploy 안 함, AI 실패 분석 ([[Jenkins CI/CD 파이프라인|Jenkins-CI-CD]]) |
 | SonarQube | 커버리지 업로드 · 품질 기준 | 개발 브랜치(`main`)만 |
-| mutation (mutmut) | `TZ=UTC HYPOTHESIS_PROFILE=mutmut mutmut run` | 오래 걸려 push 마다 돌리지 않음. 수동 Jenkins Job (`ci/Jenkinsfile.mutmut`) |
+| mutation (mutmut) | `TZ=UTC HYPOTHESIS_PROFILE=mutmut mutmut run` | 오래 걸려 push 마다 돌리지 않음. WSL · Docker 에서 수동 실행. 수동 Jenkins Job 용 `ci/Jenkinsfile.mutmut` 은 있으나 Job 은 아직 만들지 않음 |
 | 프론트 E2E | Jenkins Test 단계에서 Playwright (mock 모드) | 백엔드 없이 화면 흐름만 |
 | 운영 도구 | 각 폴더에서 `pytest` (컨테이너) | CI 에 포함되지 않음 |
 
@@ -54,7 +54,7 @@ SQLite 와 운영 DB(PostgreSQL)는 다르게 동작하는 부분이 있다(NUL 
 | --- | --- |
 | 백엔드 테스트 | 537 통과, 0 실패 |
 | 라인 커버리지 | 97% (1686줄 중 59줄 미실행) |
-| mutation 점수 | 94.5% (#88 측정, 12/2 이전 코드 기준. 새 모듈 포함 재측정 중) |
+| mutation 점수 | 93.3% (기존 대상 8개 파일, 2026-12-08 `main`). 새 모듈 3개 포함 85.8% (7절) |
 | 프론트 E2E | 5 시나리오 |
 
 커버리지는 테스트 보강(#87) 직후 99.9% 였고, 이후 Redis 캐시 · 클릭 워커 · 트레이싱이 추가되며 97% 가 됐다. 빠진 줄은 대부분 클릭 워커의 실행 루프와 프로세스 진입점이다.
@@ -100,3 +100,26 @@ mutmut 이 서비스 코드의 연산자 · 상수 · 조건을 하나씩 바꾼
 | 합계 (killed / 전체) | 836 / 1020 (82.0%) | 964 / 1020 (94.5%) |
 
 살아남은 56개는 보강하지 않았다: 로그 문구 13, 결과가 같은 변이(동치) 35, UTC 환경에서 동치인 시간대 변이 7, SQLite 한계 1. 시스템 시간대가 KST 인 PC 에서는 시간대 변이 일부가 잡히지 않아 `TZ=UTC` 로 실행한다.
+
+**재측정 (2026-12-08, `main` 9d16de2)**
+
+#88 이후 users · links · clicks 에 기능이 더해졌고, Redis 캐시 · 클릭 큐 · 요청 제한 모듈이 새로 생겼다. 같은 대상 8개 파일과, 새 모듈 3개를 더한 범위를 따로 쟀다 (WSL, `TZ=UTC`, `HYPOTHESIS_PROFILE=mutmut`).
+
+| 모듈 | 12/2 | 12/8 |
+| --- | --- | --- |
+| services/analytics | 403 / 419 | 421 / 437 |
+| services/summary | 293 / 311 | 291 / 311 |
+| services/links | 173 / 189 | 223 / 242 |
+| services/clicks | 64 / 69 | 90 / 100 |
+| services/users | 22 / 23 | 36 / 46 |
+| schemas/link | 9 / 9 | 25 / 28 |
+| 기존 대상 합계 | 964 / 1020 (94.5%) | 1086 / 1164 (93.3%) |
+| services/click_queue (새로 포함) | - | 57 / 102 (55.9%) |
+| core/rate_limit (새로 포함) | - | 172 / 233 (73.8%) |
+| core/cache (새로 포함) | - | 78 / 124 (62.9%) |
+| 전체 합계 | - | 1393 / 1623 (85.8%) |
+
+- 기존 대상은 새 기능이 더해지며 살아남은 변이가 56 → 78 로 늘었다.
+- 새 모듈 3개는 66.9% 로, 보강(#88)을 거친 코드보다 낮다. `rate_limit` 은 테스트가 닿지 않는 변이가 14개 있다.
+- 12/8 에 새로 살아남은 변이는 아직 분류하지 않았다 (로그 문구 · 동치 변이가 섞여 있을 수 있다).
+- 새 모듈을 측정 대상에 넣으려면 `pyproject.toml` 의 `[tool.mutmut] only_mutate` 에 추가한다 (12/8 측정은 사본에서만 추가).
