@@ -517,6 +517,7 @@ kubectl -n snip-chaos patch cronjob snip-db-backup -p '{"spec":{"suspend":false}
 | 16:53:52 | b 볼륨 삭제, 16:54:14 빈 DB 로 시작 |
 | 16:55:17 | 수동 백업(CronJob 템플릿) → **SKIP_NO_SCHEMA** |
 | 16:55:51 | 복원 Job: 16:40 백업 선택 → RESTORED |
+| 17:00:00 | 예약 백업 → BACKUP `snip-20261208T080000Z.dump` (1 2 10001 500122), 정상. ALLOW_DROP 불필요 |
 
 | 단계 | 복구 시간 (RTO) | users | urls | clicks | 마지막 백업 이후 (RPO) | 복원한 백업 |
 | --- | --- | --- | --- | --- | --- | --- |
